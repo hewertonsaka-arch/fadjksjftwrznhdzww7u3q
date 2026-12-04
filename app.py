@@ -11,10 +11,16 @@ import formatter
 import image_generator
 import insights as insights_module
 import analysis_image_generator
+import visit_detail_analyzer as vda
 from config import FORMATO_PERIODO_EXEMPLO
 
 # Configuração da página
-st.set_page_config(page_title="Rote Assist", page_icon="📊", layout="centered")
+st.set_page_config(
+    page_title="Rote Assist",
+    page_icon="📊",
+    layout="centered",
+    initial_sidebar_state="collapsed",
+)
 
 
 def _render_copy_button(text: str, label: str = "📋 Copiar Resumo", key: str = "copy_btn"):
@@ -96,6 +102,33 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
 
 html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
+
+/* Oculta completamente a barra lateral nativa */
+section[data-testid="stSidebar"],
+[data-testid="collapsedControl"],
+[data-testid="stSidebarCollapsedControl"] {
+    display: none !important;
+}
+
+/* Cards do Hub de Módulos */
+.hub-card {
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-radius: 12px;
+    padding: 16px 18px 12px;
+    margin-bottom: 8px;
+    background: rgba(30, 41, 59, 0.12);
+}
+.hub-card-title {
+    font-size: 16px;
+    font-weight: 700;
+    margin-bottom: 6px;
+}
+.hub-card-desc {
+    font-size: 13px;
+    opacity: 0.8;
+    line-height: 1.45;
+    min-height: 38px;
+}
 
 /* Cards de pontos positivos / negativos / atenção */
 .analise-card {
@@ -384,27 +417,645 @@ def _render_busca_vendedor(df_filtrado: pd.DataFrame, resultado) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Main
+# Aba 4 — Detalhe de Visitas (Drop, Use & No Save)
 # ---------------------------------------------------------------------------
 
-def main():
-    with st.sidebar:
-        st.header("⚙️ Ajustes & Parâmetros")
-        hora_corte_ci = st.time_input(
-            "⏰ Limite Check-in:",
-            value=time(9, 0),
-            help="Check-ins realizados após este horário serão apontados nos resumos."
-        )
-        limiar_ci_min = hora_corte_ci.hour * 60 + hora_corte_ci.minute
-        st.caption(f"Corte Check-in: **{hora_corte_ci.strftime('%Hh%M')}**")
+def _render_tab_detalhe_visitas() -> None:
+    """Renderiza a aba de análise detalhada por visita sem salvar arquivos em disco."""
+    st.markdown("### 🔬 Análise Detalhada de Visitas")
+    st.caption(
+        "Solte a planilha detalhada por tarefa (uso em memória, sem salvamento). "
+        "Colunas esperadas: ID_VISITA, COD_CLIENTE, Status Visita, Gestor Atualizado, "
+        "Nome Vendedor, Hora_Inicio_Tarefa, Hora_Final_Tarefa, Tempo em Visita."
+    )
 
-        hora_corte_co = st.time_input(
-            "⏰ Limite Check-out:",
-            value=time(17, 0),
-            help="Check-outs realizados antes deste horário serão apontados nos resumos."
+    detalhe_file = st.file_uploader(
+        "Arraste e solte a planilha detalhada (.xlsx, .csv)",
+        type=["xlsx", "xls", "xlsm", "csv"],
+        key="uploader_visitas_detalhe",
+    )
+
+    if detalhe_file is None:
+        st.info("⬆️ Faça o upload da planilha detalhada acima para iniciar a análise.")
+        return
+
+    try:
+        df_det = vda.load_visitas_detalhe(detalhe_file)
+    except Exception as e:
+        st.error(f"Erro ao carregar a planilha detalhada: {e}")
+        return
+
+    if df_det.empty:
+        st.warning("A planilha carregada não possui registros válidos.")
+        return
+
+    st.success(f"✔ Planilha carregada em memória ({len(df_det)} registros).")
+
+    # Parâmetros ajustáveis pelo usuário
+    with st.expander("⚙️ Parâmetros da Análise Detalhada", expanded=True):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            hora_inicio_esp = st.time_input(
+                "Horário inicial esperado (1ª tarefa):",
+                value=vda.DEFAULT_HORA_INICIO,
+                key="det_hora_inicio",
+            )
+            min_visita_min = int(st.number_input(
+                "Tempo mínimo por visita (min):",
+                min_value=1,
+                max_value=120,
+                value=vda.DEFAULT_MIN_VISITA_MIN,
+                step=1,
+                key="det_min_visita",
+            ))
+        with c2:
+            hora_fim_esp = st.time_input(
+                "Horário final esperado (última tarefa):",
+                value=vda.DEFAULT_HORA_FIM,
+                key="det_hora_fim",
+            )
+            max_visita_min = int(st.number_input(
+                "Tempo máximo por visita (min):",
+                min_value=10,
+                max_value=600,
+                value=vda.DEFAULT_MAX_VISITA_MIN,
+                step=5,
+                help="Padrão: 120 min (2 horas).",
+                key="det_max_visita",
+            ))
+        with c3:
+            gestores_det = sorted(g for g in df_det["gestor"].dropna().unique().tolist() if g)
+            gestor_det_sel = st.selectbox(
+                "Coordenador:",
+                options=["Todos"] + gestores_det,
+                key="det_gestor_sel",
+            )
+            max_intervalo_min = int(st.number_input(
+                "Intervalo máximo entre visitas (min):",
+                min_value=5,
+                max_value=240,
+                value=vda.DEFAULT_MAX_INTERVALO_MIN,
+                step=5,
+                key="det_max_intervalo",
+            ))
+
+    gestor_det_filtro = None if gestor_det_sel == "Todos" else gestor_det_sel
+
+    try:
+        resultado = vda.analisar_visitas_detalhe(
+            df_det,
+            gestor=gestor_det_filtro,
+            min_visita_min=min_visita_min,
+            max_visita_min=max_visita_min,
+            max_intervalo_min=max_intervalo_min,
+            hora_inicio_esperada=hora_inicio_esp,
+            hora_fim_esperada=hora_fim_esp,
         )
-        limiar_co_min = hora_corte_co.hour * 60 + hora_corte_co.minute
-        st.caption(f"Corte Check-out: **{hora_corte_co.strftime('%Hh%M')}**")
+    except ValueError as e:
+        st.error(f"Erro na análise: {e}")
+        return
+
+    # KPIs gerais
+    vendedores_com_ocorrencia = [v for v in resultado.vendedores if v.tem_ocorrencia]
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Vendedores", resultado.total_vendedores)
+    k2.metric("Visitas Realizadas", f"{resultado.total_realizadas}/{resultado.total_visitas}")
+    k3.metric("Clientes Não Visitados", resultado.total_nao_realizadas)
+    k4.metric("Com Ocorrências", len(vendedores_com_ocorrencia))
+
+    st.markdown("---")
+    st.markdown('<p class="section-header">🔎 Detalhamento por Vendedor</p>', unsafe_allow_html=True)
+
+    gestores_detalhe = sorted({v.gestor for v in resultado.vendedores if v.gestor})
+    coord_det_sel = st.selectbox(
+        "Selecione o Coordenador para visualizar os detalhes:",
+        options=["(Selecione um coordenador)"] + gestores_detalhe + ["Todos"],
+        key="det_coord_detalhamento",
+    )
+
+    if coord_det_sel == "(Selecione um coordenador)":
+        st.info("👆 Selecione um coordenador acima para exibir o detalhamento por vendedor.")
+    else:
+        vendedores_coord = (
+            resultado.vendedores
+            if coord_det_sel == "Todos"
+            else [v for v in resultado.vendedores if v.gestor == coord_det_sel]
+        )
+
+        filtro_exibicao = st.radio(
+            "Exibir vendedores:",
+            options=["Somente com ocorrências", "Todos"],
+            horizontal=True,
+            key="det_filtro_exibicao",
+        )
+        lista_exibir = (
+            [v for v in vendedores_coord if v.tem_ocorrencia]
+            if filtro_exibicao == "Somente com ocorrências"
+            else vendedores_coord
+        )
+
+        if not lista_exibir:
+            st.success("Nenhuma ocorrência encontrada dentro dos parâmetros configurados! 🎉")
+        else:
+            for v in lista_exibir:
+                badges: list[str] = []
+                if v.iniciou_fora_horario:
+                    badges.append("⏰ Início fora")
+                if v.finalizou_antes_horario:
+                    badges.append("🏁 Fim antecipado")
+                if v.total_nao_realizadas > 0:
+                    badges.append(f"❌ {v.total_nao_realizadas} não visitado(s)")
+                if v.visitas_abaixo_min:
+                    badges.append(f"⏳ {len(v.visitas_abaixo_min)} curta(s)")
+                if v.visitas_acima_max:
+                    badges.append(f"⏱️ {len(v.visitas_acima_max)} > {vda.formatar_duracao_br(max_visita_min)}")
+                if v.intervalos_acima_max:
+                    badges.append(f"⏸️ {len(v.intervalos_acima_max)} intervalo(s)")
+
+                titulo_exp = f"**{v.vendedor}** ({v.gestor or 'Sem Gestor'})"
+                if badges:
+                    titulo_exp += " — " + " · ".join(badges)
+                else:
+                    titulo_exp += " — ✅ Sem ocorrências"
+
+                with st.expander(titulo_exp, expanded=False):
+                    m1, m2, m3, m4 = st.columns(4)
+                    m1.metric("Realizadas", f"{v.total_realizadas}/{v.total_visitas}")
+                    m2.metric("1º Início", vda.formatar_hora_br(v.primeiro_inicio) if v.primeiro_inicio else "—")
+                    m3.metric("Último Fim", vda.formatar_hora_br(v.ultimo_fim) if v.ultimo_fim else "—")
+                    m4.metric("Tempo em Atendimento", vda.formatar_duracao_br(v.tempo_total_atendimento_min))
+
+                    if v.clientes_nao_visitados:
+                        st.warning(
+                            f"**Clientes não visitados ({v.total_nao_realizadas}):** "
+                            + ", ".join(v.clientes_nao_visitados)
+                        )
+
+                    if v.visitas_abaixo_min:
+                        itens_curtas = [
+                            f"`{vis.cod_cliente}` ({vda.formatar_duracao_br(vis.duracao_min or 0)}"
+                            + (f" · {vda.formatar_hora_br(vis.hora_inicio)}" if vis.hora_inicio else "")
+                            + ")"
+                            for vis in v.visitas_abaixo_min
+                        ]
+                        st.error(
+                            f"**Visitas abaixo de {min_visita_min}min ({len(v.visitas_abaixo_min)}):** "
+                            + ", ".join(itens_curtas)
+                        )
+
+                    if v.visitas_acima_max:
+                        itens_longas = [
+                            f"`{vis.cod_cliente}` ({vda.formatar_duracao_br(vis.duracao_min or 0)}"
+                            + (f" · {vda.formatar_hora_br(vis.hora_inicio)}" if vis.hora_inicio else "")
+                            + ")"
+                            for vis in v.visitas_acima_max
+                        ]
+                        st.warning(
+                            f"**Visitas acima de {vda.formatar_duracao_br(max_visita_min)} ({len(v.visitas_acima_max)}):** "
+                            + ", ".join(itens_longas)
+                        )
+
+                    if v.intervalos_acima_max:
+                        linhas_iv = [
+                            f"- Das **{vda.formatar_hora_br(iv.inicio)}** às **{vda.formatar_hora_br(iv.fim)}** "
+                            f"— **{vda.formatar_duracao_br(iv.duracao_min)}** "
+                            f"(`{iv.cliente_anterior}` → `{iv.cliente_proximo}`)"
+                            for iv in v.intervalos_acima_max
+                        ]
+                        st.info(f"**Intervalos acima de {max_intervalo_min}min:**\n" + "\n".join(linhas_iv))
+
+    # -----------------------------------------------------------------------
+    # Campo personalizado para copiar vendedores
+    # -----------------------------------------------------------------------
+    st.markdown("---")
+    st.markdown("### 📋 Mensagens Personalizadas dos Vendedores")
+    st.caption("Personalize os critérios e selecione quais vendedores deseja incluir no texto final para copiar.")
+
+    opt1, opt2 = st.columns(2)
+    with opt1:
+        formato_nome = st.radio(
+            "Formato do nome:",
+            options=["Primeiro nome (ex: ALVARO)", "Nome completo curto (ex: ALVARO SILVA)"],
+            index=0,
+            key="det_formato_nome",
+        )
+        usar_primeiro_nome = formato_nome.startswith("Primeiro nome")
+
+        inc_horario_ini = st.checkbox("Início fora do horário", value=True, key="det_inc_ini")
+        inc_horario_fim = st.checkbox("Finalização antecipada", value=True, key="det_inc_fim")
+        inc_nao_visitados = st.checkbox("Clientes sem atendimento", value=True, key="det_inc_nao")
+
+    with opt2:
+        inc_tempo_abaixo = st.checkbox(f"Visitas < {min_visita_min}min", value=True, key="det_inc_curtas")
+        inc_tempo_acima = st.checkbox(f"Visitas > {vda.formatar_duracao_br(max_visita_min)}", value=True, key="det_inc_longas")
+        inc_intervalos = st.checkbox(f"Intervalos > {max_intervalo_min}min", value=True, key="det_inc_iv")
+        inc_tempo_total = st.checkbox("Incluir Tempo em atendimento total", value=False, key="det_inc_total")
+
+    gestores_msg = sorted({v.gestor for v in resultado.vendedores if v.gestor})
+    coord_msg_sel = st.selectbox(
+        "Filtrar por Coordenador:",
+        options=["Todos"] + gestores_msg,
+        key="det_coord_msg",
+    )
+
+    if coord_msg_sel == "Todos":
+        vendedores_pool_msg = resultado.vendedores
+    else:
+        vendedores_pool_msg = [v for v in resultado.vendedores if v.gestor == coord_msg_sel]
+
+    opcoes_vendedores = [v.vendedor for v in vendedores_pool_msg]
+    default_vendedores = [v.vendedor for v in vendedores_pool_msg if v.tem_ocorrencia] or opcoes_vendedores
+
+    chave_pool = (
+        getattr(detalhe_file, "name", ""),
+        gestor_det_sel,
+        coord_msg_sel,
+        tuple(opcoes_vendedores),
+    )
+    if st.session_state.get("det_msg_pool_sig") != chave_pool:
+        st.session_state["det_msg_pool_sig"] = chave_pool
+        st.session_state["det_vendedores_msg"] = default_vendedores
+
+    vendedores_selecionados = st.multiselect(
+        "Selecione os vendedores para incluir na mensagem:",
+        options=opcoes_vendedores,
+        key="det_vendedores_msg",
+    )
+
+    vendedores_filtrados_msg = [v for v in vendedores_pool_msg if v.vendedor in vendedores_selecionados]
+
+    texto_gerado = vda.gerar_mensagens_lote(
+        vendedores_filtrados_msg,
+        usar_primeiro_nome=usar_primeiro_nome,
+        incluir_horario_inicio=inc_horario_ini,
+        incluir_horario_fim=inc_horario_fim,
+        incluir_nao_visitados=inc_nao_visitados,
+        incluir_tempo_abaixo=inc_tempo_abaixo,
+        incluir_tempo_acima=inc_tempo_acima,
+        incluir_intervalos=inc_intervalos,
+        incluir_tempo_total=inc_tempo_total,
+    )
+
+    # Atualiza o campo editável automaticamente sempre que os parâmetros ou seleção mudarem
+    assinatura = (
+        getattr(detalhe_file, "name", ""),
+        gestor_det_sel,
+        coord_msg_sel,
+        min_visita_min,
+        max_visita_min,
+        max_intervalo_min,
+        str(hora_inicio_esp),
+        str(hora_fim_esp),
+        usar_primeiro_nome,
+        inc_horario_ini,
+        inc_horario_fim,
+        inc_nao_visitados,
+        inc_tempo_abaixo,
+        inc_tempo_acima,
+        inc_intervalos,
+        inc_tempo_total,
+        tuple(vendedores_selecionados),
+    )
+    if st.session_state.get("det_msg_assinatura") != assinatura:
+        st.session_state["det_msg_assinatura"] = assinatura
+        st.session_state["det_msg_texto_editavel"] = texto_gerado
+
+    texto_final = st.text_area(
+        "✏️ Edite ou revise as mensagens antes de copiar:",
+        height=220,
+        key="det_msg_texto_editavel",
+        placeholder="Nenhuma mensagem gerada com os filtros selecionados.",
+    )
+
+    if texto_final.strip():
+        _render_copy_button(texto_final, label="📋 Copiar Vendedores Personalizados", key="copy_btn_detalhe")
+        st.download_button(
+            label="📄 Baixar Mensagens (.txt)",
+            data=texto_final,
+            file_name="mensagens_visitas_detalhadas.txt",
+            mime="text/plain",
+            key="dl_txt_detalhe",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Helpers compartilhados dos módulos consolidados
+# ---------------------------------------------------------------------------
+
+def _render_upload_e_filtros_consolidado(modulo_key: str) -> tuple[pd.DataFrame, str | None, str] | None:
+    """Renderiza Drag & Drop e filtros de Coordenador/Período dentro do módulo selecionado."""
+    uploaded_file = st.file_uploader(
+        "Arraste e solte sua planilha consolidada (.xlsx, .csv)",
+        type=["xlsx", "csv"],
+        key=f"uploader_{modulo_key}",
+    )
+
+    if uploaded_file is None:
+        st.info("⬆️ Faça o upload da planilha consolidada acima para continuar.")
+        return None
+
+    try:
+        df = loader.load(uploaded_file)
+    except Exception as e:
+        st.error(f"Erro ao carregar a planilha: {e}")
+        return None
+
+    st.success("✔ Arquivo carregado com sucesso!")
+
+    with st.expander("📋 Dados Carregados (Pré-visualização)"):
+        st.dataframe(df, use_container_width=True)
+
+    col1, col2 = st.columns(2)
+    with col1:
+        gestores_disponiveis = sorted(df["gestor"].dropna().unique().tolist())
+        opcoes_gestor = ["Todos"] + gestores_disponiveis
+        gestor_selecionado = st.selectbox(
+            "Selecione o Coordenador:",
+            opcoes_gestor,
+            key=f"gestor_{modulo_key}",
+        )
+
+    with col2:
+        datas = st.date_input(
+            "Período do relatório (Início e Fim):",
+            value=(),
+            format="DD/MM/YYYY",
+            key=f"datas_{modulo_key}",
+        )
+
+        periodo = ""
+        if isinstance(datas, (tuple, list)):
+            if len(datas) == 2:
+                inicio, fim = datas
+                if inicio.month == fim.month and inicio.year == fim.year:
+                    periodo = f"{inicio.day:02d} a {fim.day:02d}/{fim.month:02d}"
+                else:
+                    periodo = f"{inicio.day:02d}/{inicio.month:02d} a {fim.day:02d}/{fim.month:02d}"
+            elif len(datas) == 1:
+                periodo = f"{datas[0].day:02d}/{datas[0].month:02d}"
+
+    gestor_filtro = None if gestor_selecionado == "Todos" else gestor_selecionado
+    return df, gestor_filtro, periodo
+
+
+def _render_modulo_resumo_anterior() -> None:
+    st.markdown("### 📤 Resumo dia anterior")
+    st.caption("Gera resumo pronto para compartilhamento comparando a equipe com as médias do período.")
+
+    dados = _render_upload_e_filtros_consolidado("resumo_anterior")
+    if dados is None:
+        return
+    df, gestor_filtro, periodo = dados
+
+    if st.button("Gerar Resumo", type="primary", key="btn_resumo_anterior"):
+        if not periodo:
+            st.warning("Por favor, preencha o período do relatório.")
+            return
+        with st.spinner("Analisando dados..."):
+            try:
+                resultado = analyzer.analisar(df, periodo, gestor=gestor_filtro)
+                resumo = formatter.gerar_resumo(resultado)
+
+                st.subheader("✅ Resumo Gerado")
+                _render_copy_button(resumo, label="📋 Copiar Resumo (Dia Anterior)", key="copy_btn_anterior")
+                st.code(resumo, language="markdown")
+
+                st.markdown("---")
+                st.markdown("### Exportar Resumo")
+                col_btn1, col_btn2 = st.columns(2)
+                with col_btn1:
+                    st.download_button(
+                        label="📄 Baixar como .txt",
+                        data=resumo,
+                        file_name="resumo_visitas.txt",
+                        mime="text/plain",
+                        key="dl_txt_anterior",
+                    )
+                with col_btn2:
+                    with st.spinner("Gerando Imagem Premium..."):
+                        try:
+                            img_bytes = image_generator.gerar_imagem_html(resultado, tipo="anterior")
+                        except Exception:
+                            st.warning("Não foi possível gerar a imagem premium neste ambiente. Você pode baixar o resumo como .txt.")
+                            img_bytes = None
+                    if img_bytes:
+                        st.download_button(
+                            label="🖼️ Baixar como Imagem (.png)",
+                            data=img_bytes,
+                            file_name="resumo_visitas.png",
+                            mime="image/png",
+                            key="dl_img_anterior",
+                        )
+            except ValueError as e:
+                st.error(f"Erro na análise: {e}")
+
+
+def _render_modulo_resumo_atual() -> None:
+    st.markdown("### 📤 Resumo dia atual")
+    st.caption("Acompanhamento do dia em andamento com horários de corte configuráveis.")
+
+    with st.expander("⚙️ Parâmetros do Dia Atual", expanded=True):
+        c_ci, c_co = st.columns(2)
+        with c_ci:
+            hora_corte_ci = st.time_input(
+                "⏰ Limite Check-in:",
+                value=time(9, 0),
+                help="Check-ins realizados após este horário serão apontados nos resumos.",
+                key="atual_limite_ci",
+            )
+            limiar_ci_min = hora_corte_ci.hour * 60 + hora_corte_ci.minute
+            st.caption(f"Corte Check-in: **{hora_corte_ci.strftime('%Hh%M')}**")
+        with c_co:
+            hora_corte_co = st.time_input(
+                "⏰ Limite Check-out:",
+                value=time(17, 0),
+                help="Check-outs realizados antes deste horário serão apontados nos resumos.",
+                key="atual_limite_co",
+            )
+            limiar_co_min = hora_corte_co.hour * 60 + hora_corte_co.minute
+            st.caption(f"Corte Check-out: **{hora_corte_co.strftime('%Hh%M')}**")
+
+    dados = _render_upload_e_filtros_consolidado("resumo_atual")
+    if dados is None:
+        return
+    df, gestor_filtro, periodo = dados
+
+    if st.button("Gerar Resumo", type="primary", key="btn_resumo_atual"):
+        if not periodo:
+            st.warning("Por favor, preencha o período do relatório.")
+            return
+        with st.spinner("Analisando dados..."):
+            try:
+                resultado = analyzer.analisar(
+                    df,
+                    periodo,
+                    gestor=gestor_filtro,
+                    limiar_checkin_fixo_min=limiar_ci_min,
+                    limiar_checkout_fixo_min=limiar_co_min,
+                )
+                resumo = formatter.gerar_resumo_atual(resultado)
+
+                st.subheader("✅ Resumo Gerado")
+                _render_copy_button(resumo, label="📋 Copiar Resumo (Dia Atual)", key="copy_btn_atual")
+                st.code(resumo, language="markdown")
+
+                st.markdown("---")
+                st.markdown("### Exportar Resumo")
+                col_btn1, col_btn2 = st.columns(2)
+                with col_btn1:
+                    st.download_button(
+                        label="📄 Baixar como .txt",
+                        data=resumo,
+                        file_name="resumo_visitas_atual.txt",
+                        mime="text/plain",
+                        key="dl_txt_atual",
+                    )
+                with col_btn2:
+                    with st.spinner("Gerando Imagem Premium..."):
+                        try:
+                            img_bytes = image_generator.gerar_imagem_html(resultado, tipo="atual")
+                        except Exception:
+                            st.warning("Não foi possível gerar a imagem premium neste ambiente. Você pode baixar o resumo como .txt.")
+                            img_bytes = None
+                    if img_bytes:
+                        st.download_button(
+                            label="🖼️ Baixar como Imagem (.png)",
+                            data=img_bytes,
+                            file_name="resumo_visitas_atual.png",
+                            mime="image/png",
+                            key="dl_img_atual",
+                        )
+            except ValueError as e:
+                st.error(f"Erro na análise: {e}")
+
+
+def _render_modulo_analise() -> None:
+    st.markdown("### 🔍 Análise Criteriosa")
+    st.caption("Diagnóstico completo com pontos positivos, negativos, rankings, consulta individual, insights e exportação.")
+
+    dados = _render_upload_e_filtros_consolidado("analise")
+    if dados is None:
+        return
+    df, gestor_filtro, periodo = dados
+
+    if st.button("🔍 Gerar Análise Criteriosa", type="primary", key="btn_analise"):
+        if not periodo:
+            st.warning("Por favor, preencha o período do relatório.")
+            return
+
+        with st.spinner("Realizando análise criteriosa..."):
+            try:
+                resultado = analyzer.analisar(df, periodo, gestor=gestor_filtro)
+            except ValueError as e:
+                st.error(f"Erro na análise: {e}")
+                return
+
+        nome_gestor = resultado.gestor_selecionado or "Geral"
+        st.subheader(f"🔍 Análise Criteriosa — {nome_gestor}")
+        st.caption(f"Período: {resultado.periodo} · {resultado.total_vendedores} vendedor(es) analisado(s)")
+
+        st.markdown('<p class="section-header">🟢 Pontos Positivos</p>', unsafe_allow_html=True)
+        _render_pontos_positivos(resultado)
+
+        st.markdown("---")
+        st.markdown('<p class="section-header">🔴 Pontos de Atenção / Negativos</p>', unsafe_allow_html=True)
+        _render_pontos_negativos(resultado)
+
+        st.markdown("---")
+        _render_ranking(resultado)
+
+        df_filtrado_gestor = df if gestor_filtro is None else df[df["gestor"].str.lower() == gestor_filtro.lower()]
+        _render_busca_vendedor(df_filtrado_gestor, resultado)
+
+        st.markdown("---")
+        st.markdown('<p class="section-header">💡 Insights para Tomada de Decisão</p>', unsafe_allow_html=True)
+        lista_insights = insights_module.gerar_insights(resultado)
+        for ins in lista_insights:
+            st.markdown(_insight_card(ins), unsafe_allow_html=True)
+
+        st.markdown("---")
+        st.markdown("### 📥 Exportar Análise")
+        col_exp1, col_exp2 = st.columns(2)
+        with col_exp1:
+            with st.spinner("Gerando imagem da análise..."):
+                try:
+                    img_analise = analysis_image_generator.gerar_imagem_analise(resultado)
+                except Exception:
+                    st.warning("Não foi possível gerar a imagem da análise neste ambiente. Tente baixar o PDF ou o resumo em texto.")
+                    img_analise = None
+            if img_analise:
+                st.download_button(
+                    label="🖼️ Baixar Análise como Imagem (.png)",
+                    data=img_analise,
+                    file_name="analise_criteriosa.png",
+                    mime="image/png",
+                    key="dl_analise_img",
+                )
+        with col_exp2:
+            with st.spinner("Gerando PDF..."):
+                pdf_bytes = _gerar_pdf_analise(resultado, lista_insights)
+            st.download_button(
+                label="📄 Baixar Análise como PDF",
+                data=pdf_bytes,
+                file_name="analise_criteriosa.pdf",
+                mime="application/pdf",
+                key="dl_analise_pdf",
+            )
+
+
+# ---------------------------------------------------------------------------
+# Hub de Navegação e Main
+# ---------------------------------------------------------------------------
+
+HUB_MODULOS = [
+    {
+        "id": "resumo_anterior",
+        "titulo": "📤 Resumo dia anterior",
+        "descricao": "Resumo consolidado comparando check-in, check-out e aderência com as médias da equipe.",
+    },
+    {
+        "id": "resumo_atual",
+        "titulo": "📤 Resumo dia atual",
+        "descricao": "Acompanhamento do dia em andamento com horários de corte configuráveis.",
+    },
+    {
+        "id": "analise",
+        "titulo": "🔍 Análise",
+        "descricao": "Visão criteriosa com pontos positivos/negativos, gráficos, insights e exportação em PNG/PDF.",
+    },
+    {
+        "id": "detalhe_visitas",
+        "titulo": "🔬 Detalhe de Visitas",
+        "descricao": "Auditoria visita a visita (permanência, intervalos, não visitados e mensagens personalizadas).",
+    },
+]
+
+
+def _render_hub() -> None:
+    st.markdown("### 🧭 Hub de Análises")
+    st.caption("Selecione o módulo de análise desejado:")
+
+    for i in range(0, len(HUB_MODULOS), 2):
+        cols = st.columns(2)
+        for col, mod in zip(cols, HUB_MODULOS[i:i + 2]):
+            with col:
+                st.markdown(
+                    f"""
+                    <div class="hub-card">
+                        <div class="hub-card-title">{mod['titulo']}</div>
+                        <div class="hub-card-desc">{mod['descricao']}</div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                if st.button(f"Abrir {mod['titulo']}", key=f"hub_open_{mod['id']}", use_container_width=True):
+                    st.session_state["modulo_ativo"] = mod["id"]
+                    st.rerun()
+
+
+def main():
+    if "modulo_ativo" not in st.session_state:
+        st.session_state["modulo_ativo"] = None
 
     col_title, col_btn = st.columns([0.85, 0.15])
 
@@ -416,253 +1067,35 @@ def main():
         if st.button("❌ Fechar"):
             os._exit(0)
 
-    st.markdown("Faça o upload da sua planilha para gerar resumos e análises automáticas.")
+    modulo_ativo = st.session_state["modulo_ativo"]
 
-    # 1. Upload de Arquivo (fora das abas — compartilhado)
-    uploaded_file = st.file_uploader("Arraste e solte sua planilha (.xlsx, .csv)", type=["xlsx", "csv"])
+    if modulo_ativo is None:
+        _render_hub()
+        return
 
-    if uploaded_file is not None:
-        # Apenas o carregamento do arquivo fica em try/except — erros posteriores
-        # (geração de imagens/PDF/etc.) devem ter seus próprios tratamentos e
-        # não devem ser exibidos como "Erro ao carregar a planilha".
-        try:
-            df = loader.load(uploaded_file)
-        except Exception as e:
-            st.error(f"Erro ao carregar a planilha: {e}")
-            st.stop()
+    # Barra superior compacta para voltar ao Hub ou alternar de módulo
+    nav_cols = st.columns([0.16, 0.21, 0.21, 0.19, 0.23])
+    with nav_cols[0]:
+        if st.button("🏠 Hub", key="nav_hub", use_container_width=True):
+            st.session_state["modulo_ativo"] = None
+            st.rerun()
+    for idx, mod in enumerate(HUB_MODULOS, start=1):
+        with nav_cols[idx]:
+            btn_type = "primary" if modulo_ativo == mod["id"] else "secondary"
+            if st.button(mod["titulo"], key=f"nav_{mod['id']}", type=btn_type, use_container_width=True):
+                st.session_state["modulo_ativo"] = mod["id"]
+                st.rerun()
 
-        st.success("✔ Arquivo carregado com sucesso!")
+    st.markdown("---")
 
-        with st.expander("📋 Dados Carregados (Pré-visualização)"):
-            st.dataframe(df, use_container_width=True)
-
-        # 2. Filtros compartilhados
-        col1, col2 = st.columns(2)
-
-        with col1:
-            gestores_disponiveis = sorted(df["gestor"].dropna().unique().tolist())
-            opcoes_gestor = ["Todos"] + gestores_disponiveis
-            gestor_selecionado = st.selectbox("Selecione o Coordenador:", opcoes_gestor)
-
-        with col2:
-            datas = st.date_input(
-                "Período do relatório (Início e Fim):",
-                value=(),
-                format="DD/MM/YYYY"
-            )
-
-            periodo = ""
-            if isinstance(datas, (tuple, list)):
-                if len(datas) == 2:
-                    inicio, fim = datas
-                    if inicio.month == fim.month and inicio.year == fim.year:
-                        periodo = f"{inicio.day:02d} a {fim.day:02d}/{fim.month:02d}"
-                    else:
-                        periodo = f"{inicio.day:02d}/{inicio.month:02d} a {fim.day:02d}/{fim.month:02d}"
-                elif len(datas) == 1:
-                    periodo = f"{datas[0].day:02d}/{datas[0].month:02d}"
-
-        gestor_filtro = None if gestor_selecionado == "Todos" else gestor_selecionado
-
-        # ----------------------------------------------------------------
-        # 3. ABAS
-        # ----------------------------------------------------------------
-        tab1, tab2, tab3 = st.tabs(["📤 Resumo dia anterior", "📤 Resumo dia atual", "🔍 Análise"])
-
-        # ================================================================
-        # ABA 1 — Resumo dia anterior
-        # ================================================================
-        with tab1:
-            if st.button("Gerar Resumo", type="primary", key="btn_resumo_anterior"):
-                if not periodo:
-                    st.warning("Por favor, preencha o período do relatório.")
-                else:
-                    with st.spinner("Analisando dados..."):
-                        try:
-                            resultado = analyzer.analisar(
-                                df,
-                                periodo,
-                                gestor=gestor_filtro,
-                                limiar_checkin_fixo_min=limiar_ci_min,
-                                limiar_checkout_fixo_min=limiar_co_min,
-                            )
-                            resumo = formatter.gerar_resumo(resultado)
-
-                            st.subheader("✅ Resumo Gerado")
-                            _render_copy_button(resumo, label="📋 Copiar Resumo (Dia Anterior)", key="copy_btn_anterior")
-                            st.code(resumo, language="markdown")
-
-                            st.markdown("---")
-                            st.markdown("### Exportar Resumo")
-
-                            col_btn1, col_btn2 = st.columns(2)
-
-                            with col_btn1:
-                                st.download_button(
-                                    label="📄 Baixar como .txt",
-                                    data=resumo,
-                                    file_name="resumo_visitas.txt",
-                                    mime="text/plain",
-                                    key="dl_txt_anterior",
-                                )
-
-                            with col_btn2:
-                                with st.spinner("Gerando Imagem Premium..."):
-                                    try:
-                                        img_bytes = image_generator.gerar_imagem_html(resultado, tipo="anterior")
-                                    except Exception:
-                                        st.warning("Não foi possível gerar a imagem premium neste ambiente. Você pode baixar o resumo como .txt.")
-                                        img_bytes = None
-                                if img_bytes:
-                                    st.download_button(
-                                        label="🖼️ Baixar como Imagem (.png)",
-                                        data=img_bytes,
-                                        file_name="resumo_visitas.png",
-                                        mime="image/png",
-                                        key="dl_img_anterior",
-                                    )
-
-                        except ValueError as e:
-                            st.error(f"Erro na análise: {e}")
-
-        # ================================================================
-        # ABA 2 — Resumo dia atual
-        # ================================================================
-        with tab2:
-            if st.button("Gerar Resumo", type="primary", key="btn_resumo_atual"):
-                if not periodo:
-                    st.warning("Por favor, preencha o período do relatório.")
-                else:
-                    with st.spinner("Analisando dados..."):
-                        try:
-                            resultado = analyzer.analisar(
-                                df,
-                                periodo,
-                                gestor=gestor_filtro,
-                                limiar_checkin_fixo_min=limiar_ci_min,
-                                limiar_checkout_fixo_min=limiar_co_min,
-                            )
-                            resumo = formatter.gerar_resumo_atual(resultado)
-
-                            st.subheader("✅ Resumo Gerado")
-                            _render_copy_button(resumo, label="📋 Copiar Resumo (Dia Atual)", key="copy_btn_atual")
-                            st.code(resumo, language="markdown")
-
-                            st.markdown("---")
-                            st.markdown("### Exportar Resumo")
-
-                            col_btn1, col_btn2 = st.columns(2)
-
-                            with col_btn1:
-                                st.download_button(
-                                    label="📄 Baixar como .txt",
-                                    data=resumo,
-                                    file_name="resumo_visitas_atual.txt",
-                                    mime="text/plain",
-                                    key="dl_txt_atual",
-                                )
-
-                            with col_btn2:
-                                with st.spinner("Gerando Imagem Premium..."):
-                                    try:
-                                        img_bytes = image_generator.gerar_imagem_html(resultado, tipo="atual")
-                                    except Exception:
-                                        st.warning("Não foi possível gerar a imagem premium neste ambiente. Você pode baixar o resumo como .txt.")
-                                        img_bytes = None
-                                if img_bytes:
-                                    st.download_button(
-                                        label="🖼️ Baixar como Imagem (.png)",
-                                        data=img_bytes,
-                                        file_name="resumo_visitas_atual.png",
-                                        mime="image/png",
-                                        key="dl_img_atual",
-                                    )
-
-                        except ValueError as e:
-                            st.error(f"Erro na análise: {e}")
-
-        # ================================================================
-        # ABA 3 — Análise Criteriosa
-        # ================================================================
-        with tab3:
-            if st.button("🔍 Gerar Análise Criteriosa", type="primary", key="btn_analise"):
-                if not periodo:
-                    st.warning("Por favor, preencha o período do relatório.")
-                else:
-                    with st.spinner("Realizando análise criteriosa..."):
-                        try:
-                            resultado = analyzer.analisar(
-                                df,
-                                periodo,
-                                gestor=gestor_filtro,
-                                limiar_checkin_fixo_min=limiar_ci_min,
-                                limiar_checkout_fixo_min=limiar_co_min,
-                            )
-                        except ValueError as e:
-                            st.error(f"Erro na análise: {e}")
-                            st.stop()
-
-                    nome_gestor = resultado.gestor_selecionado or "Geral"
-                    st.subheader(f"🔍 Análise Criteriosa — {nome_gestor}")
-                    st.caption(f"Período: {resultado.periodo} · {resultado.total_vendedores} vendedor(es) analisado(s)")
-
-                    # ---- Pontos Positivos ----
-                    st.markdown('<p class="section-header">🟢 Pontos Positivos</p>', unsafe_allow_html=True)
-                    _render_pontos_positivos(resultado)
-
-                    # ---- Pontos Negativos ----
-                    st.markdown("---")
-                    st.markdown('<p class="section-header">🔴 Pontos de Atenção / Negativos</p>', unsafe_allow_html=True)
-                    _render_pontos_negativos(resultado)
-
-                    # ---- Gráficos de Ranking ----
-                    st.markdown("---")
-                    _render_ranking(resultado)
-
-                    # ---- Consulta por Vendedor ----
-                    df_filtrado_gestor = df if gestor_filtro is None else df[df["gestor"].str.lower() == gestor_filtro.lower()]
-                    _render_busca_vendedor(df_filtrado_gestor, resultado)
-
-                    # ---- Insights para Decisão ----
-                    st.markdown("---")
-                    st.markdown('<p class="section-header">💡 Insights para Tomada de Decisão</p>', unsafe_allow_html=True)
-                    lista_insights = insights_module.gerar_insights(resultado)
-                    for ins in lista_insights:
-                        st.markdown(_insight_card(ins), unsafe_allow_html=True)
-
-                    # ---- Exportação ----
-                    st.markdown("---")
-                    st.markdown("### 📥 Exportar Análise")
-
-                    col_exp1, col_exp2 = st.columns(2)
-
-                    with col_exp1:
-                        with st.spinner("Gerando imagem da análise..."):
-                            try:
-                                img_analise = analysis_image_generator.gerar_imagem_analise(resultado)
-                            except Exception:
-                                st.warning("Não foi possível gerar a imagem da análise neste ambiente. Tente baixar o PDF ou o resumo em texto.")
-                                img_analise = None
-                        if img_analise:
-                            st.download_button(
-                                label="🖼️ Baixar Análise como Imagem (.png)",
-                                data=img_analise,
-                                file_name="analise_criteriosa.png",
-                                mime="image/png",
-                                key="dl_analise_img",
-                            )
-
-                    with col_exp2:
-                        # PDF via fpdf2 — gera PDF simples com o conteúdo da análise
-                        with st.spinner("Gerando PDF..."):
-                            pdf_bytes = _gerar_pdf_analise(resultado, lista_insights)
-                        st.download_button(
-                            label="📄 Baixar Análise como PDF",
-                            data=pdf_bytes,
-                            file_name="analise_criteriosa.pdf",
-                            mime="application/pdf",
-                            key="dl_analise_pdf",
-                        )
+    if modulo_ativo == "resumo_anterior":
+        _render_modulo_resumo_anterior()
+    elif modulo_ativo == "resumo_atual":
+        _render_modulo_resumo_atual()
+    elif modulo_ativo == "analise":
+        _render_modulo_analise()
+    elif modulo_ativo == "detalhe_visitas":
+        _render_tab_detalhe_visitas()
 
 
 # ---------------------------------------------------------------------------
