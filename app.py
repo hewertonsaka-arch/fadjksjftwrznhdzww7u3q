@@ -18,7 +18,7 @@ from config import FORMATO_PERIODO_EXEMPLO
 st.set_page_config(
     page_title="Rote Assist",
     page_icon="📊",
-    layout="centered",
+    layout="wide",
     initial_sidebar_state="collapsed",
 )
 
@@ -102,6 +102,11 @@ st.markdown("""
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap');
 
 html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
+
+.block-container {
+    max-width: 1180px;
+    padding-top: 2rem;
+}
 
 /* Oculta completamente a barra lateral nativa */
 section[data-testid="stSidebar"],
