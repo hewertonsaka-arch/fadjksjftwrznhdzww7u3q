@@ -1057,15 +1057,7 @@ def main():
     if "modulo_ativo" not in st.session_state:
         st.session_state["modulo_ativo"] = None
 
-    col_title, col_btn = st.columns([0.85, 0.15])
-
-    with col_title:
-        st.title("📊 Rote Assist")
-
-    with col_btn:
-        st.markdown("<br>", unsafe_allow_html=True)
-        if st.button("❌ Fechar"):
-            os._exit(0)
+    st.title("📊 Rote Assist")
 
     modulo_ativo = st.session_state["modulo_ativo"]
 
