@@ -860,25 +860,14 @@ def _render_modulo_resumo_atual() -> None:
     st.caption("Acompanhamento do dia em andamento com horários de corte configuráveis.")
 
     with st.expander("⚙️ Parâmetros do Dia Atual", expanded=True):
-        c_ci, c_co = st.columns(2)
-        with c_ci:
-            hora_corte_ci = st.time_input(
-                "⏰ Limite Check-in:",
-                value=time(9, 0),
-                help="Check-ins realizados após este horário serão apontados nos resumos.",
-                key="atual_limite_ci",
-            )
-            limiar_ci_min = hora_corte_ci.hour * 60 + hora_corte_ci.minute
-            st.caption(f"Corte Check-in: **{hora_corte_ci.strftime('%Hh%M')}**")
-        with c_co:
-            hora_corte_co = st.time_input(
-                "⏰ Limite Check-out:",
-                value=time(17, 0),
-                help="Check-outs realizados antes deste horário serão apontados nos resumos.",
-                key="atual_limite_co",
-            )
-            limiar_co_min = hora_corte_co.hour * 60 + hora_corte_co.minute
-            st.caption(f"Corte Check-out: **{hora_corte_co.strftime('%Hh%M')}**")
+        hora_corte_ci = st.time_input(
+            "⏰ Limite Check-in:",
+            value=time(9, 0),
+            help="Check-ins realizados após este horário serão apontados nos resumos.",
+            key="atual_limite_ci",
+        )
+        limiar_ci_min = hora_corte_ci.hour * 60 + hora_corte_ci.minute
+        st.caption(f"Corte Check-in: **{hora_corte_ci.strftime('%Hh%M')}**")
 
     dados = _render_upload_e_filtros_consolidado("resumo_atual")
     if dados is None:
@@ -896,7 +885,6 @@ def _render_modulo_resumo_atual() -> None:
                     periodo,
                     gestor=gestor_filtro,
                     limiar_checkin_fixo_min=limiar_ci_min,
-                    limiar_checkout_fixo_min=limiar_co_min,
                 )
                 resumo = formatter.gerar_resumo_atual(resultado)
 

@@ -96,16 +96,7 @@ def gerar_resumo_atual(resultado: ResultadoAnalise) -> str:
             linhas.append(f"* {vm.nome} – {vm.valor}")
         linhas.append("")
 
-    # --- 2. Check-out abaixo do horário fixo ---
-    if resultado.checkout_abaixo_fixo:
-        hora_fixa_co = minutes_to_time_str(resultado.limiar_checkout_fixo_min).replace(":", "h")
-        linhas.append(f"📥 Check-out abaixo das {hora_fixa_co}:")
-        for vm in resultado.checkout_abaixo_fixo:
-            linhas.append(f"* {vm.nome} – {vm.valor}")
-        linhas.append("")
-        linhas.append("")
-
-    # --- 3. Visitas não realizadas Ate o Momento ---
+    # --- 2. Visitas não realizadas Ate o Momento ---
     if resultado.nao_realizadas:
         linhas.append("❌ Visitas não realizadas Ate o Momento:")
         for vm in resultado.nao_realizadas:
