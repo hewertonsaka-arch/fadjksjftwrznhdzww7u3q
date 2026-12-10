@@ -504,6 +504,40 @@ def _render_tab_detalhe_visitas() -> None:
                 key="det_max_intervalo",
             ))
 
+        c_tol, c_per = st.columns(2)
+        with c_tol:
+            tolerancia_horario_min = int(st.number_input(
+                "Tolerância para início/fim (min):",
+                min_value=0,
+                max_value=60,
+                value=vda.DEFAULT_TOLERANCIA_HORARIO_MIN,
+                step=5,
+                help="Margem de tolerância antes de sinalizar atraso no início ou encerramento antecipado.",
+                key="det_tolerancia_horario",
+            ))
+
+        with c_per:
+            datas_disp = sorted(d for d in df_det["data_visita"].dropna().unique().tolist())
+            data_ini_filtro = None
+            data_fim_filtro = None
+            if datas_disp:
+                min_d, max_d = datas_disp[0], datas_disp[-1]
+                periodo_sel = st.date_input(
+                    "Período da análise (Início e Fim):",
+                    value=(min_d, max_d),
+                    min_value=min_d,
+                    max_value=max_d,
+                    format="DD/MM/YYYY",
+                    key="det_periodo_datas",
+                )
+                if isinstance(periodo_sel, (tuple, list)):
+                    if len(periodo_sel) == 2:
+                        data_ini_filtro, data_fim_filtro = periodo_sel[0], periodo_sel[1]
+                    elif len(periodo_sel) == 1:
+                        data_ini_filtro = data_fim_filtro = periodo_sel[0]
+                elif periodo_sel is not None:
+                    data_ini_filtro = data_fim_filtro = periodo_sel
+
     gestor_det_filtro = None if gestor_det_sel == "Todos" else gestor_det_sel
 
     try:
@@ -515,6 +549,9 @@ def _render_tab_detalhe_visitas() -> None:
             max_intervalo_min=max_intervalo_min,
             hora_inicio_esperada=hora_inicio_esp,
             hora_fim_esperada=hora_fim_esp,
+            tolerancia_horario_min=tolerancia_horario_min,
+            data_inicio=data_ini_filtro,
+            data_fim=data_fim_filtro,
         )
     except ValueError as e:
         st.error(f"Erro na análise: {e}")
@@ -527,6 +564,21 @@ def _render_tab_detalhe_visitas() -> None:
     k2.metric("Visitas Realizadas", f"{resultado.total_realizadas}/{resultado.total_visitas}")
     k3.metric("Clientes Não Visitados", resultado.total_nao_realizadas)
     k4.metric("Com Ocorrências", len(vendedores_com_ocorrencia))
+
+    excel_bytes = vda.gerar_excel_resumo_diario(
+        df_det,
+        min_visita_min=min_visita_min,
+        max_visita_min=max_visita_min,
+        data_inicio=data_ini_filtro,
+        data_fim=data_fim_filtro,
+    )
+    st.download_button(
+        label="📥 Baixar Resumo Diário (.xlsx)",
+        data=excel_bytes,
+        file_name="resumo_diario_vendedores.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        key="dl_excel_resumo_diario",
+    )
 
     st.markdown("---")
     st.markdown('<p class="section-header">🔎 Detalhamento por Vendedor</p>', unsafe_allow_html=True)
@@ -646,6 +698,15 @@ def _render_tab_detalhe_visitas() -> None:
         )
         usar_primeiro_nome = formato_nome.startswith("Primeiro nome")
 
+        tom_sel = st.radio(
+            "Tom das mensagens:",
+            options=["Natural e leve", "Direto ao ponto"],
+            index=0,
+            horizontal=True,
+            key="det_tom_msg",
+        )
+        tom_msg = "natural" if tom_sel == "Natural e leve" else "direto"
+
         inc_horario_ini = st.checkbox("Início fora do horário", value=True, key="det_inc_ini")
         inc_horario_fim = st.checkbox("Finalização antecipada", value=True, key="det_inc_fim")
         inc_nao_visitados = st.checkbox("Clientes sem atendimento", value=True, key="det_inc_nao")
@@ -699,6 +760,7 @@ def _render_tab_detalhe_visitas() -> None:
         incluir_tempo_acima=inc_tempo_acima,
         incluir_intervalos=inc_intervalos,
         incluir_tempo_total=inc_tempo_total,
+        tom=tom_msg,
     )
 
     # Atualiza o campo editável automaticamente sempre que os parâmetros ou seleção mudarem
@@ -709,9 +771,13 @@ def _render_tab_detalhe_visitas() -> None:
         min_visita_min,
         max_visita_min,
         max_intervalo_min,
+        tolerancia_horario_min,
+        str(data_ini_filtro),
+        str(data_fim_filtro),
         str(hora_inicio_esp),
         str(hora_fim_esp),
         usar_primeiro_nome,
+        tom_msg,
         inc_horario_ini,
         inc_horario_fim,
         inc_nao_visitados,
